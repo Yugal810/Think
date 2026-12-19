@@ -1,0 +1,31 @@
+# Free AI providers (replaces paid anthropic SDK)
+google-genai
+groq
+openai
+
+# Voice input & speech-to-text (local, free)
+faster-whisper
+sounddevice
+
+# Screen observation & OCR (local, free)
+uiautomation
+mss
+pillow
+rapidocr
+onnxruntime
+
+# Mouse, keyboard & hotkeys (local, free)
+pyautogui
+pyperclip
+pynput
+
+# Matching, memory & embeddings (local, free)
+rapidfuzz
+fastembed
+
+# On-screen status bar (local, free)
+PySide6
+
+# Config & testing
+python-dotenv
+pytest
