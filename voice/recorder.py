@@ -11,7 +11,7 @@ import sounddevice as sd
 from pynput import keyboard
 
 import config
-from actions.stop import request_stop
+from actions.stop import request_stop, generation
 
 SAMPLE_RATE = 16000
 CHANNELS = 1
@@ -51,13 +51,15 @@ class PushToTalkRecorder:
 
     def __init__(
         self,
-        on_audio: Callable[[np.ndarray], None],
+        on_audio: Callable[[np.ndarray, int], None],
+        on_press_start: Callable[[], None] | None = None,
         ptt_key: str = config.PTT_KEY,
         stop_key: str = config.STOP_KEY,
         sample_rate: int = SAMPLE_RATE,
         device: int | None = None,
     ) -> None:
         self.on_audio = on_audio
+        self.on_press_start = on_press_start
         self.ptt_key_name = ptt_key
         self.stop_key_name = stop_key
         self.ptt_key = _resolve_key(ptt_key)
@@ -84,8 +86,16 @@ class PushToTalkRecorder:
             if self._recording:
                 return  # Ignore OS key-repeat events while holding the hotkey
             self._chunks = []
+            self._ticket = generation()
             self._recording = True
             self._start_time = time.monotonic()
+
+        # Instant barge-in hook (cuts off TTS voice the moment you press Right Ctrl!)
+        if self.on_press_start is not None:
+            try:
+                self.on_press_start()
+            except Exception:
+                pass
 
         try:
             self._stream = sd.InputStream(
@@ -109,6 +119,7 @@ class PushToTalkRecorder:
             self._recording = False
             stream = self._stream
             self._stream = None
+            ticket = self._ticket
             chunks = self._chunks
             self._chunks = []
             duration = time.monotonic() - self._start_time
@@ -135,11 +146,31 @@ class PushToTalkRecorder:
             print(f"[MIC] Trimming audio to first {MAX_DURATION_SEC:.0f}s.")
             audio = audio[: int(MAX_DURATION_SEC * self.sample_rate)]
         print("[MIC] Transcribing...")
-        threading.Thread(target=self.on_audio, args=(audio,), daemon=True).start()
+        threading.Thread(target=self.on_audio, args=(audio, ticket), daemon=True).start()
+
+    def listen_once(self, ticket, seconds=5.0):
+        """Capture one bounded reply after an opt-in question."""
+        with self._lock:
+            if self._recording or ticket != generation():
+                return
+        self._start_recording()
+        with self._lock:
+            started = self._start_time
+        while time.monotonic() - started < seconds:
+            with self._lock:
+                if not self._recording or started != self._start_time:
+                    return
+            if ticket != generation():
+                break
+            time.sleep(0.05)
+        self._stop_recording()
 
     def _on_press(self, key: keyboard.Key | keyboard.KeyCode) -> None:
         if _keys_match(key, self.stop_key):
+            if self.on_press_start:
+                self.on_press_start()
             request_stop(f"{self.stop_key_name.upper()} pressed")
+            self._stop_recording()
             return
         if _keys_match(key, self.ptt_key):
             self._start_recording()
@@ -158,6 +189,7 @@ class PushToTalkRecorder:
         self._listener.start()
 
     def stop(self) -> None:
+        request_stop("Recorder shutdown")
         self._stop_recording()
         if self._listener is not None:
             self._listener.stop()

@@ -97,6 +97,16 @@ class TaskStore:
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS revisions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id INTEGER NOT NULL,
+                    steps_json TEXT NOT NULL
+                );
+                CREATE TRIGGER IF NOT EXISTS snapshot_task BEFORE UPDATE OF steps_json ON tasks
+                WHEN OLD.steps_json != NEW.steps_json
+                BEGIN
+                    INSERT INTO revisions(task_id, steps_json) VALUES (OLD.id, OLD.steps_json);
+                END;
                 CREATE TABLE IF NOT EXISTS phrases (
                     phrase_norm TEXT PRIMARY KEY,
                     intent TEXT NOT NULL,
@@ -130,6 +140,11 @@ class TaskStore:
     ) -> int:
         now = _now_iso()
         with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            for row in conn.execute("SELECT * FROM tasks WHERE intent = ? AND enabled = 1", (intent.strip(),)):
+                existing = self._row_to_task(row)
+                if existing.steps == steps and existing.params == (params or []):
+                    return existing.id
             cur = conn.execute(
                 """
                 INSERT INTO tasks (intent, params_json, steps_json, embedding_json, used, failed, enabled, created_at, updated_at)
@@ -160,8 +175,48 @@ class TaskStore:
             rows = conn.execute(sql).fetchall()
         return [self._row_to_task(r) for r in rows]
 
+    def set_enabled(self, task_id: int, enabled: bool) -> None:
+        with self._connect() as conn:
+            conn.execute("UPDATE tasks SET enabled=?, updated_at=? WHERE id=?",
+                         (int(enabled), _now_iso(), task_id))
+
+    def versions(self, task_id: int) -> list[list[dict]]:
+        with self._connect() as conn:
+            return [json.loads(row[0]) for row in conn.execute(
+                "SELECT steps_json FROM revisions WHERE task_id=? ORDER BY id DESC", (task_id,))]
+
+    def restore_version(self, task_id: int, version: int) -> None:
+        """Restore a previous step sequence. The trigger also snapshots the current one."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT steps_json FROM revisions WHERE task_id=? ORDER BY id DESC LIMIT 1 OFFSET ?",
+                               (task_id, version)).fetchone()
+            if version < 0 or row is None:
+                raise ValueError("Unknown revision")
+            conn.execute("UPDATE tasks SET steps_json=?, failed=0, updated_at=? WHERE id=?",
+                         (row[0], _now_iso(), task_id))
+
+    def consolidate(self) -> int:
+        """Disable exact duplicates, retaining their history and task IDs."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            seen = {}
+            count = 0
+            for row in conn.execute("SELECT * FROM tasks WHERE enabled=1 ORDER BY used DESC,id DESC").fetchall():
+                task = self._row_to_task(row)
+                key = (task.intent.strip().casefold(), tuple(sorted(task.params)),
+                       json.dumps(task.steps, sort_keys=True))
+                if key in seen:
+                    conn.execute("UPDATE phrases SET task_id=? WHERE task_id=?", (seen[key], task.id))
+                    conn.execute("UPDATE tasks SET enabled=0 WHERE id=?", (task.id,))
+                    count += 1
+                else:
+                    seen[key] = task.id
+            return count
+
     def delete_task(self, task_id: int) -> None:
         with self._connect() as conn:
+            conn.execute("DELETE FROM revisions WHERE task_id = ?", (task_id,))
             conn.execute("DELETE FROM phrases WHERE task_id = ?", (task_id,))
             conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
 

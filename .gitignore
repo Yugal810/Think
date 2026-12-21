@@ -5,3 +5,6 @@ __pycache__/
 *.db
 logs/
 .pytest_cache/
+
+dist/
+settings.json

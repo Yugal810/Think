@@ -13,11 +13,13 @@ from __future__ import annotations
 
 import base64
 import json
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any
 
 import config
+from actions.stop import check_stop, stop_event
 
 # Universal tool specification (provider-neutral JSON schema)
 TOOL_SPECS: list[dict[str, Any]] = [
@@ -240,11 +242,70 @@ def _is_rate_limit_error(exc: Exception) -> bool:
     return "429" in msg or "rate limit" in msg or "resource_exhausted" in msg or "quota" in msg
 
 
+# Reuse API clients across calls to avoid per-step TLS / connection setup latency
+_client_cache: dict[str, Any] = {}
+_client_lock = threading.Lock()
+
+
+def _get_gemini_client():
+    with _client_lock:
+        client = _client_cache.get("gemini")
+        if client is None:
+            from google import genai
+
+            client = genai.Client(api_key=config.GEMINI_API_KEY, http_options={"timeout": 30000})
+            _client_cache["gemini"] = client
+        return client
+
+
+def _get_openai_compat_client(provider: str):
+    with _client_lock:
+        client = _client_cache.get(provider)
+        if client is not None:
+            return client
+        if provider == "groq":
+            from groq import Groq
+
+            client = Groq(api_key=config.GROQ_API_KEY, timeout=30, max_retries=0)
+        elif provider == "openrouter":
+            from openai import OpenAI
+
+            client = OpenAI(api_key=config.OPENROUTER_API_KEY, timeout=30, max_retries=0, base_url="https://openrouter.ai/api/v1")
+        else:
+            raise ValueError(f"Unsupported OpenAI-compatible provider: {provider}")
+        _client_cache[provider] = client
+        return client
+
+
+def prewarm_clients() -> None:
+    """Pre-initialize configured API clients on startup so the first voice command is snappy."""
+    for p in _available_providers():
+        try:
+            if p == "gemini":
+                _get_gemini_client()
+            else:
+                _get_openai_compat_client(p)
+        except Exception:
+            pass
+
+
+def _fast_gemini_config(types, system: str, tools: list[Any] | None = None):
+    """Build a fast GenerateContentConfig with thinking_budget=0 when supported."""
+    kwargs: dict[str, Any] = {
+        "system_instruction": system,
+        "temperature": 0.0,
+    }
+    if tools is not None:
+        kwargs["tools"] = tools
+    if hasattr(types, "ThinkingConfig"):
+        kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+    return types.GenerateContentConfig(**kwargs)
+
+
 def _call_gemini(system: str, turns: list[AgentTurn], model: str) -> LLMResponse:
-    from google import genai
     from google.genai import types
 
-    client = genai.Client(api_key=config.GEMINI_API_KEY)
+    client = _get_gemini_client()
     declarations = [
         types.FunctionDeclaration(
             name=spec["name"],
@@ -289,15 +350,31 @@ def _call_gemini(system: str, turns: list[AgentTurn], model: str) -> LLMResponse
                 contents.append(types.Content(role="user", parts=parts))
 
     t0 = time.monotonic()
-    resp = client.models.generate_content(
-        model=model,
-        contents=contents,
-        config=types.GenerateContentConfig(
-            system_instruction=system,
-            tools=[types.Tool(function_declarations=declarations)],
-            temperature=0.0,
-        ),
+    gen_cfg = _fast_gemini_config(
+        types,
+        system=system,
+        tools=[types.Tool(function_declarations=declarations)],
     )
+    try:
+        resp = client.models.generate_content(
+            model=model,
+            contents=contents,
+            config=gen_cfg,
+        )
+    except Exception as exc:
+        # Some models reject thinking_budget=0; retry cleanly without ThinkingConfig
+        if "thinking" in str(exc).lower():
+            resp = client.models.generate_content(
+                model=model,
+                contents=contents,
+                config=types.GenerateContentConfig(
+                    system_instruction=system,
+                    tools=[types.Tool(function_declarations=declarations)],
+                    temperature=0.0,
+                ),
+            )
+        else:
+            raise
     latency = time.monotonic() - t0
 
     tool_calls: list[ToolCall] = []
@@ -340,16 +417,7 @@ def _call_openai_compat(
     system: str,
     turns: list[AgentTurn],
 ) -> LLMResponse:
-    if provider == "groq":
-        from groq import Groq
-
-        client: Any = Groq(api_key=config.GROQ_API_KEY)
-    elif provider == "openrouter":
-        from openai import OpenAI
-
-        client = OpenAI(api_key=config.OPENROUTER_API_KEY, base_url="https://openrouter.ai/api/v1")
-    else:
-        raise ValueError(f"Unsupported OpenAI-compatible provider: {provider}")
+    client: Any = _get_openai_compat_client(provider)
 
     messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
     for turn in turns:
@@ -455,6 +523,7 @@ def ask_agent(
     for p in providers:
         m = _model_for_provider(p, model if p == (provider or config.LLM_PROVIDER) else None)
         for attempt in range(max_retries + 1):
+            check_stop()
             try:
                 if p == "gemini":
                     return _call_gemini(system, pruned, m)
@@ -464,7 +533,7 @@ def ask_agent(
                 if _is_rate_limit_error(exc) and attempt < max_retries:
                     delay = 2.0 * (attempt + 1)
                     print(f"[LLM] {p}/{m} rate-limited (429). Retrying in {delay:.0f}s...")
-                    time.sleep(delay)
+                    stop_event.wait(delay)
                     continue
                 print(f"[LLM] {p}/{m} failed: {exc}")
                 break
@@ -491,33 +560,20 @@ def ask_text(
     for p in providers:
         m = _model_for_provider(p, model if p == (provider or config.LLM_PROVIDER) else None)
         for attempt in range(max_retries + 1):
+            check_stop()
             try:
                 if p == "gemini":
-                    from google import genai
                     from google.genai import types
 
-                    client = genai.Client(api_key=config.GEMINI_API_KEY)
+                    client = _get_gemini_client()
                     resp = client.models.generate_content(
                         model=m,
                         contents=prompt,
-                        config=types.GenerateContentConfig(
-                            system_instruction=system,
-                            temperature=0.0,
-                        ),
+                        config=_fast_gemini_config(types, system=system),
                     )
                     return (resp.text or "").strip(), "gemini", m
 
-                if p == "groq":
-                    from groq import Groq
-
-                    client_oai: Any = Groq(api_key=config.GROQ_API_KEY)
-                else:
-                    from openai import OpenAI
-
-                    client_oai = OpenAI(
-                        api_key=config.OPENROUTER_API_KEY,
-                        base_url="https://openrouter.ai/api/v1",
-                    )
+                client_oai: Any = _get_openai_compat_client(p)
                 resp = client_oai.chat.completions.create(
                     model=m,
                     messages=[
@@ -530,7 +586,7 @@ def ask_text(
             except Exception as exc:
                 last_error = exc
                 if _is_rate_limit_error(exc) and attempt < max_retries:
-                    time.sleep(1.5 * (attempt + 1))
+                    stop_event.wait(1.5 * (attempt + 1))
                     continue
                 break
 

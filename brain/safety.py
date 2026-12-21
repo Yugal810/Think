@@ -68,15 +68,25 @@ def assess_action_risk(
     """Inspect a proposed tool call and return whether it needs user confirmation."""
     args = args or {}
 
+    if tool_name in {"click", "double_click", "right_click", "drag"}:
+        return RiskDecision(True, f"Confirm {tool_name} at screen coordinates {dict(args)}")
+    if tool_name == "type_text" and (args.get("press_enter") or any(
+        c in str(args.get("text", "")) for c in "\r\n\t"
+    )):
+        return RiskDecision(True, "Confirm typing with Enter or navigation keys")
     if tool_name == "hotkey":
         raw_keys = list(args.get("keys") or [])
         norm = _normalize_keys(raw_keys)
+        if {"enter", "delete"}.intersection(norm):
+            return RiskDecision(True, f"Confirm shortcut {'+'.join(norm)}")
         if norm in _RISKY_HOTKEYS:
             return RiskDecision(True, f"Confirm {_RISKY_HOTKEYS[norm]}")
         return RiskDecision(False)
 
     if tool_name == "press_key":
         key = str(args.get("key", "")).strip().lower()
+        if key in ("enter", "return", "space"):
+            return RiskDecision(True, f"Confirm pressing {key}")
         if key in ("delete", "del"):
             return RiskDecision(True, "Confirm pressing Delete")
         return RiskDecision(False)
@@ -87,6 +97,8 @@ def assess_action_risk(
             el = elements_by_id.get(int(raw_id)) if raw_id is not None else None
         except (TypeError, ValueError):
             el = None
+        if el is None or not el.name.strip() or el.name == "(unnamed)":
+            return RiskDecision(True, "Confirm unidentified element")
         if el is not None and el.name:
             # Skip obvious harmless labels like "Cancel" or "Don't send"
             lower_name = el.name.strip().lower()

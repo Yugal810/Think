@@ -78,6 +78,7 @@ def normalize_request(
     store: TaskStore,
     provider: str | None = None,
     use_ai: bool = True,
+    cache_result: bool = True,
 ) -> NormalizedIntent:
     """Turn English/Hinglish text into a generic English intent + extracted params.
 
@@ -102,7 +103,8 @@ def normalize_request(
             intent = str(parsed["intent"]).strip().lower()
             raw_params = parsed.get("params") or {}
             params = {str(k): str(v) for k, v in raw_params.items()} if isinstance(raw_params, dict) else {}
-            store.cache_phrase(text, intent, params)
+            if cache_result:
+                store.cache_phrase(text, intent, params)
             return NormalizedIntent(intent=intent, params=params, used_ai=True, cached=False)
     except Exception as exc:
         print(f"[NORMALIZER] Falling back to raw text (LLM unavailable): {exc}")
@@ -143,9 +145,10 @@ def generalize_task(
         args = action.get("args") or {}
         result = str(action.get("result", ""))
 
-        # Skip failed steps, terminal signals, and raw coordinate clicks/drags
-        if result.startswith(("Error:", "Blocked")) or tool in _UNSAVEABLE_TOOLS:
+        if tool == "done":
             continue
+        if result.startswith(("Error:", "Blocked")) or tool in _UNSAVEABLE_TOOLS:
+            return None
 
         if tool == "click_element":
             target = action.get("target")
@@ -154,13 +157,6 @@ def generalize_task(
             # Never save password inputs
             if "password" in str(target.get("name", "")).lower():
                 return None
-            # Deduplicate consecutive identical clicks (e.g. agent clicking same label twice while loading)
-            if (
-                steps
-                and steps[-1].get("do") == "click"
-                and steps[-1].get("target", {}).get("name", "").lower() == str(target.get("name", "")).lower()
-            ):
-                continue
             steps.append({"do": "click", "target": dict(target)})
 
         elif tool == "open_app":
@@ -207,6 +203,12 @@ def generalize_task(
             secs = min(max(float(args.get("seconds", 1.0)), 0.5), 4.0)
             steps.append({"do": "wait", "seconds": secs})
 
-    if not steps:
+        else:
+            return None
+        if action.get("window") and tool in {"type_text", "press_key", "hotkey", "scroll"}:
+            steps[-1]["window"] = action["window"]
+            steps[-1]["process"] = action.get("process", "")
+
+    if not steps or set(params) != used_params:
         return None
     return steps, sorted(used_params)

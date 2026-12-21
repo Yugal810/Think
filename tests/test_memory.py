@@ -62,6 +62,7 @@ def test_update_step_target_for_self_repair(tmp_path: Path) -> None:
     )
     ok = store.update_step_target(tid, 0, {"name": "New Search Box", "type": "Edit", "window": "App"})
     assert ok is True
+    assert store.versions(tid)[0][0]["target"]["name"] == "Old Search"
     task = store.get_task(tid)
     assert task.steps[0]["target"]["name"] == "New Search Box"
 
@@ -79,6 +80,8 @@ def test_generalize_task_strips_coords_and_parameterizes() -> None:
         {"tool": "click", "args": {"x": 200, "y": 300}, "result": "Clicked raw pixel."},
         {"tool": "done", "args": {"summary": "Done."}, "result": "Done."},
     ]
+    assert generalize_task(trace, params={"query": "lofi music"}) is None
+    trace.pop(3)
     out = generalize_task(trace, params={"query": "lofi music"}, had_risky_step=False)
     assert out is not None
     steps, param_names = out
@@ -88,14 +91,14 @@ def test_generalize_task_strips_coords_and_parameterizes() -> None:
     assert steps[2] == {"do": "type", "value": "{query}", "press_enter": True}
 
 
-def test_generalize_task_deduplicates_consecutive_clicks() -> None:
+def test_generalize_task_preserves_consecutive_clicks() -> None:
     trace = [
         {"tool": "click_element", "args": {"id": 1}, "target": {"name": "Yugal", "type": "Text", "window": "Chrome"}, "result": "Clicked."},
         {"tool": "click_element", "args": {"id": 2}, "target": {"name": "Yugal", "type": "Text", "window": "Chrome"}, "result": "Clicked."},
         {"tool": "click_element", "args": {"id": 3}, "target": {"name": "Yugal", "type": "Text", "window": "Chrome"}, "result": "Clicked."},
     ]
     steps, _params = generalize_task(trace, had_risky_step=False)
-    assert len(steps) == 1
+    assert len(steps) == 3
 
 
 def test_generalize_task_refuses_risky_or_password_tasks() -> None:
@@ -117,7 +120,7 @@ def test_find_matching_element_survives_window_move() -> None:
     # Target moved from (100, 100) to (900, 500) — still matches by name & type!
     live = [
         UIElement(id=1, name="Home", control_type="Button", bbox_orig=(50, 50, 120, 90)),
-        UIElement(id=2, name="Search", control_type="Edit", bbox_orig=(900, 500, 1300, 540)),
+        UIElement(id=2, name="Search", control_type="Edit", bbox_orig=(900, 500, 1300, 540), window_title="YouTube"),
     ]
     found = find_matching_element({"name": "Search", "type": "Edit", "window": "YouTube"}, live)
     assert found is not None
@@ -138,7 +141,7 @@ def test_replay_executes_parameterized_steps_without_ai(tmp_path: Path) -> None:
     task = store.get_task(tid)
     assert fill_params("hi {query}", {"query": "Arijit Singh"}) == "hi Arijit Singh"
 
-    with patch("actions.executor.open_url") as mock_url, patch("actions.executor.wait"):
+    with patch("memory.replay.settle"), patch("actions.executor.open_url") as mock_url, patch("actions.executor.wait"):
         res = replay_task(task, params={"query": "Arijit Singh"}, store=store, allow_ai_repair=False)
         assert res.success is True
         assert res.ai_repairs == 0

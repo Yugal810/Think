@@ -3,9 +3,12 @@ google-genai
 groq
 openai
 
-# Voice input & speech-to-text (local, free)
+# Voice input, speech-to-text & natural talking-back voice (free)
 faster-whisper
 sounddevice
+numpy
+edge-tts
+av
 
 # Screen observation & OCR (local, free)
 uiautomation

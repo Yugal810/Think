@@ -5,6 +5,12 @@ import pytest
 from brain.instant import match_instant
 
 
+@pytest.fixture(autouse=True)
+def app_catalog(monkeypatch):
+    installed = {"chrome", "notepad", "calculator", "settings"}
+    monkeypatch.setattr("actions.executor.is_known_launch_target", installed.__contains__)
+
+
 @pytest.mark.parametrize("phrase", ["stop", "ruko", "bas", "ruk jao", "cancel"])
 def test_emergency_stop_matches_instantly(phrase: str) -> None:
     match = match_instant(phrase)

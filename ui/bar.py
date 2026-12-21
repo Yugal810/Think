@@ -203,6 +203,7 @@ class VoicePilotBar(QWidget):
         confirm_layout.setSpacing(8)
 
         self.confirm_label = QLabel("")
+        self.confirm_label.setTextFormat(Qt.TextFormat.PlainText)
         self.confirm_label.setStyleSheet("color: #fde68a; font-size: 11px; font-weight: 600;")
         self.confirm_label.setWordWrap(True)
         confirm_layout.addWidget(self.confirm_label, stretch=1)
@@ -267,6 +268,12 @@ class VoicePilotBar(QWidget):
     def set_tier(self, tier: str) -> None:
         self._sig_tier.emit(tier)
 
+    def cancel_pending(self):
+        with self._confirm_lock:
+            self._confirm_result = False
+            self._confirm_event.set()
+        self._sig_confirm.emit("")
+
     def ask_confirmation(self, reason: str, timeout_s: float = 60.0) -> bool:
         """Block the calling worker thread until the user clicks Approve or Cancel."""
         with self._confirm_lock:
@@ -274,7 +281,13 @@ class VoicePilotBar(QWidget):
             self._confirm_event.clear()
         self._sig_status.emit("confirm", "Waiting for your confirmation...")
         self._sig_confirm.emit(reason)
-        finished = self._confirm_event.wait(timeout=timeout_s)
+        import time
+        from actions.stop import is_stopped
+        deadline = time.monotonic() + timeout_s
+        while not is_stopped() and time.monotonic() < deadline:
+            if self._confirm_event.wait(0.05):
+                break
+        finished = self._confirm_event.is_set() and not is_stopped()
         if not finished:
             self._sig_confirm.emit("")
             return False

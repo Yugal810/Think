@@ -35,9 +35,9 @@ def _clean_label(name: str, max_len: int = 60) -> str:
 
 def get_ui_elements(
     window_title: str = "",
-    max_depth: int = 14,
-    max_seconds: float = 2.0,
-    max_elements: int = 80,
+    max_depth: int = 12,
+    max_seconds: float = 0.8,
+    max_elements: int = 60,
 ) -> list[UIElement]:
     """Walk the active window with strict time/depth/count caps."""
     deadline = time.monotonic() + max_seconds
@@ -77,8 +77,8 @@ def get_ui_elements(
                     and h >= 12
                     and w <= 1800
                     and h <= 900
-                    and r > 0
-                    and b > 0
+                    and r > root_rect.left and l < root_rect.right
+                    and b > root_rect.top and t < root_rect.bottom
                     and ctype in _INTERACTIVE_TYPES
                 ):
                     label = _clean_label(getattr(ctrl, "Name", "") or "")

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import numpy as np
 
 from screen.capture import ScreenCapture, UIElement
 
 _ocr_engine = None
+_last_result = (None, None)
 
 
 def _get_engine():
@@ -28,7 +30,12 @@ def get_ocr_elements(
     try:
         engine = _get_engine()
         arr = np.array(capture.image.convert("RGB"))
-        result = engine(arr)
+        global _last_result
+        key = (arr.shape, hashlib.blake2b(arr, digest_size=16).digest())
+        previous, result = _last_result
+        if previous != key:
+            result = engine(arr)
+            _last_result = (key, result)
     except Exception as exc:
         print(f"[OCR] Failed: {exc}")
         return []

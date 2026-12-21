@@ -25,7 +25,7 @@ from actions.stop import StoppedError, check_stop, request_stop, stop_event
 
 # Safety defaults
 pyautogui.FAILSAFE = True   # Move mouse to top-left corner to abort instantly
-pyautogui.PAUSE = 0.08
+pyautogui.PAUSE = 0.04
 
 _dpi_enabled = False
 _start_apps_cache: list[tuple[str, str]] | None = None
@@ -104,7 +104,8 @@ def _send_mouse_event(flags: int, x: int = 0, y: int = 0) -> None:
             mi=_MOUSEINPUT(dx=dx, dy=dy, mouseData=0, dwFlags=flags, time=0, dwExtraInfo=0)
         ),
     )
-    ctypes.windll.user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))
+    if ctypes.windll.user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT)) != 1:
+        raise OSError("Windows rejected mouse input")
 
 # File extensions / labels to deprioritize when fuzzy-matching Start apps
 _LOW_PRIORITY_WORDS = ("uninstall", "manual", "documentation", "readme", "release notes", "license")
@@ -128,6 +129,7 @@ def _get_start_apps(force_refresh: bool = False) -> list[tuple[str, str]]:
                 "-Command",
                 "Get-StartApps | Select-Object Name,AppID | ConvertTo-Json -Compress",
             ],
+            creationflags=subprocess.CREATE_NO_WINDOW,
             capture_output=True,
             text=True,
             timeout=25,
@@ -284,7 +286,8 @@ def drag(x1: int, y1: int, x2: int, y2: int, duration: float = 0.45) -> None:
 
         # Smoothly move to start point using real MOUSEEVENTF_MOVE events
         _send_mouse_event(_MOUSEEVENTF_MOVE | _MOUSEEVENTF_ABSOLUTE, x1, y1)
-        time.sleep(0.08)
+        wait(0.08)
+        check_stop()
         _send_mouse_event(_MOUSEEVENTF_LEFTDOWN | _MOUSEEVENTF_MOVE | _MOUSEEVENTF_ABSOLUTE, x1, y1)
         try:
             time.sleep(0.08)
@@ -300,7 +303,7 @@ def drag(x1: int, y1: int, x2: int, y2: int, duration: float = 0.45) -> None:
                 time.sleep(duration / steps)
             time.sleep(0.08)
         finally:
-            _send_mouse_event(_MOUSEEVENTF_LEFTUP | _MOUSEEVENTF_MOVE | _MOUSEEVENTF_ABSOLUTE, x2, y2)
+            _send_mouse_event(_MOUSEEVENTF_LEFTUP)
 
     _run_guarded(f"drag({x1}, {y1} -> {x2}, {y2})", _do)
 
@@ -326,7 +329,14 @@ def type_text(text: str) -> None:
         return
 
     if text.isascii():
-        _run_guarded(f"type_text({text!r})", lambda: pyautogui.write(text, interval=0.02))
+        def write_chars():
+            hwnd = ctypes.windll.user32.GetForegroundWindow()
+            for char in text:
+                check_stop()
+                if not hwnd or hwnd != ctypes.windll.user32.GetForegroundWindow():
+                    raise StoppedError("Focus changed while typing.")
+                pyautogui.write(char, interval=0.02, _pause=False)
+        _run_guarded(f"type_text({len(text)} chars)", write_chars)
         return
 
     def _paste_unicode() -> None:
@@ -336,15 +346,15 @@ def type_text(text: str) -> None:
         except Exception:
             pass
         pyperclip.copy(text)
-        pyautogui.hotkey("ctrl", "v")
-        time.sleep(0.15)
-        if previous is not None:
-            try:
+        try:
+            check_stop()
+            pyautogui.hotkey("ctrl", "v")
+            time.sleep(0.15)
+        finally:
+            if previous is not None and pyperclip.paste() == text:
                 pyperclip.copy(previous)
-            except Exception:
-                pass
 
-    _run_guarded(f"paste_unicode({text!r})", _paste_unicode)
+    _run_guarded(f"paste_unicode({len(text)} chars)", _paste_unicode)
 
 
 def open_url(url: str, prefer_chrome: bool = True) -> None:

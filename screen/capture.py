@@ -46,6 +46,7 @@ class ScreenCapture:
     origin_x: int
     origin_y: int
     window_title: str
+    hwnd: int = 0
 
     def to_screen_coords(self, x: float, y: float) -> tuple[int, int]:
         """Map coordinates from the resized screenshot back to real physical screen pixels."""
@@ -111,6 +112,7 @@ def capture_screen(
 ) -> ScreenCapture:
     """Capture the primary monitor and resize for fast, low-token vision inference."""
     enable_dpi_awareness()
+    hwnd = ctypes.windll.user32.GetForegroundWindow()
     window_title = get_active_window_title()
 
     if not allow_blocked:
@@ -123,15 +125,30 @@ def capture_screen(
 
     with mss.mss() as sct:
         monitor = sct.monitors[1]
+        if config.ACTIVE_WINDOW_ONLY:
+            from ctypes.wintypes import RECT
+            rect = RECT()
+            if not hwnd or not ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                raise BlockedWindowError("Cannot determine window bounds.")
+            desktop = sct.monitors[0]
+            left = max(rect.left, desktop["left"])
+            top = max(rect.top, desktop["top"])
+            right = min(rect.right, desktop["left"] + desktop["width"])
+            bottom = min(rect.bottom, desktop["top"] + desktop["height"])
+            if right <= left or bottom <= top:
+                raise BlockedWindowError("Window is outside the desktop.")
+            monitor = dict(left=left, top=top, width=right-left, height=bottom-top)
         raw = sct.grab(monitor)
         img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
 
+    if hwnd != ctypes.windll.user32.GetForegroundWindow() or window_title != get_active_window_title():
+        raise BlockedWindowError("Focus changed during capture.")
     orig_w, orig_h = img.size
     origin_x = int(monitor.get("left", 0))
     origin_y = int(monitor.get("top", 0))
 
     resized = img.copy()
-    resized.thumbnail((max_w, max_h), Image.Resampling.LANCZOS)
+    resized.thumbnail((max_w, max_h), Image.Resampling.BILINEAR)
     scaled_w, scaled_h = resized.size
 
     return ScreenCapture(
@@ -143,6 +160,7 @@ def capture_screen(
         origin_x=origin_x,
         origin_y=origin_y,
         window_title=window_title,
+        hwnd=hwnd,
     )
 
 
@@ -179,11 +197,11 @@ def draw_element_marks(capture: ScreenCapture, elements: Sequence[UIElement]) ->
     return annotated
 
 
-def image_to_jpeg_bytes(img: Image.Image, quality: int = 82) -> bytes:
+def image_to_jpeg_bytes(img: Image.Image, quality: int = config.SCREENSHOT_JPEG_QUALITY) -> bytes:
     buf = io.BytesIO()
-    img.convert("RGB").save(buf, format="JPEG", quality=quality, optimize=True)
+    img.convert("RGB").save(buf, format="JPEG", quality=quality)
     return buf.getvalue()
 
 
-def image_to_base64_jpeg(img: Image.Image, quality: int = 82) -> str:
+def image_to_base64_jpeg(img: Image.Image, quality: int = config.SCREENSHOT_JPEG_QUALITY) -> str:
     return base64.b64encode(image_to_jpeg_bytes(img, quality=quality)).decode("ascii")

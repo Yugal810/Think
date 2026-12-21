@@ -79,6 +79,7 @@ def match_instant(text: str) -> InstantMatch | None:
     if is_stop_command(cleaned):
         return InstantMatch(name="stop", args={}, description="Emergency stop")
 
+    cleaned = re.sub(r"\s+", " ", text.strip().lower().rstrip(".,!?"))
     # 2. Launch a real installed app, PATH executable, or spoken domain dynamically
     m_open_en = re.match(r"^(?:open|launch|start)\s+(?:the\s+)?(.+)$", cleaned)
     if m_open_en:

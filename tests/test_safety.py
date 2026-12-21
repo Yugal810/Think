@@ -69,6 +69,12 @@ def test_safe_button_labels_allowed(label: str) -> None:
         ("hotkey", {"keys": ["shift", "ctrl", "w"]}),
         ("hotkey", {"keys": ["shift", "delete"]}),
         ("press_key", {"key": "delete"}),
+        ("press_key", {"key": "enter"}),
+        ("type_text", {"press_enter": True}),
+        ("hotkey", {"keys": ["ctrl", "enter"]}),
+        ("click", {"x": 1, "y": 2}),
+        ("double_click", {}),
+        ("drag", {}),
     ],
 )
 def test_risky_shortcuts_require_confirmation(tool: str, args: dict) -> None:
@@ -82,7 +88,6 @@ def test_risky_shortcuts_require_confirmation(tool: str, args: dict) -> None:
         ("hotkey", {"keys": ["ctrl", "l"]}),
         ("hotkey", {"keys": ["ctrl", "c"]}),
         ("hotkey", {"keys": ["alt", "left"]}),
-        ("press_key", {"key": "enter"}),
     ],
 )
 def test_safe_shortcuts_allowed(tool: str, args: dict) -> None:
